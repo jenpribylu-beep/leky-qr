@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="cs">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rozpis léků do kalendáře</title>
+    <style>
+        body {
+            font-family: system-ui, sans-serif;
+            max-width: 500px;
+            margin: 2rem auto;
+            padding: 0 1rem;
+            color: #222;
+        }
+
+        h1 {
+            font-size: 1.4rem;
+        }
+
+        .med {
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            padding: 0.8rem;
+            margin-bottom: 0.8rem;
+            background: #fafafa;
+        }
+
+        .med strong {
+            font-size: 1.1rem;
+            display: block;
+            margin-bottom: 0.3rem;
+        }
+
+        .meta {
+            font-size: 0.9rem;
+            color: #555;
+        }
+
+        button {
+            width: 100%;
+            padding: 1rem;
+            font-size: 1.1rem;
+            font-weight: bold;
+            background: #0066cc;
+            color: #fff;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            margin-top: 1rem;
+        }
+
+        button:active {
+            background: #004c99;
+        }
+
+        .err {
+            color: #b00020;
+        }
+    </style>
+</head>
+
+<body>
+    <h1>Rozpis léků</h1>
+    <div id="list"></div>
+    <button id="btn" style="display:none;">Přidat vše do kalendáře (.ics)</button>
+
+    <script>
+        function decodeHash(hash) {
+            let b64 = hash.replace(/^#/, '').replace(/-/g, '+').replace(/_/g, '/');
+            while (b64.length % 4) b64 += '=';
+            const bin = atob(b64);
+            const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+            return JSON.parse(new TextDecoder('utf-8').decode(bytes));
+        }
+
+        function pad(n) {return String(n).padStart(2, '0');}
+
+        function formatLocal(d) {
+            return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) +
+                'T' + pad(d.getHours()) + pad(d.getMinutes()) + '00';
+        }
+
+        function escapeIcs(str) {
+            return (str || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
+        }
+
+        function buildIcs(meds) {
+            const now = new Date();
+            const stamp = now.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
+            const lines = [
+                'BEGIN:VCALENDAR',
+                'VERSION:2.0',
+                'PRODID:-//LekyQR//CZ',
+                'CALSCALE:GREGORIAN'
+            ];
+
+            meds.forEach((m, i) => {
+                const baseDate = m.s ? new Date(m.s + 'T00:00:00') : new Date(now.getFullYear(), now.getMonth(), now.getDate());
+                const days = m.d || 1;
+
+                (m.t || []).forEach((timeStr, j) => {
+                    const [hh, mm] = timeStr.split(':').map(Number);
+                    const start = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate(), hh, mm, 0);
+                    const end = new Date(start.getTime() + 15 * 60000);
+
+                    lines.push(
+                        'BEGIN:VEVENT',
+                        `UID:${Date.now()}-${i}-${j}@lekyqr`,
+                        `DTSTAMP:${stamp}`,
+                        `DTSTART:${formatLocal(start)}`,
+                        `DTEND:${formatLocal(end)}`,
+                        `RRULE:FREQ=DAILY;COUNT=${days}`,
+                        `SUMMARY:${escapeIcs(m.n)}`,
+                        `DESCRIPTION:${escapeIcs(m.c || '')}`,
+                        'BEGIN:VALARM',
+                        'TRIGGER:PT0M',
+                        'ACTION:DISPLAY',
+                        `DESCRIPTION:Čas vzít lék: ${escapeIcs(m.n)}`,
+                        'END:VALARM',
+                        'END:VEVENT'
+                    );
+                });
+            });
+
+            lines.push('END:VCALENDAR');
+            return lines.join('\r\n');
+        }
+
+        const listEl = document.getElementById('list');
+        const btn = document.getElementById('btn');
+
+        try {
+            if (!location.hash || location.hash.length < 2) throw new Error('V odkazu chybí data o lécích.');
+            const meds = decodeHash(location.hash);
+
+            meds.forEach(m => {
+                const div = document.createElement('div');
+                div.className = 'med';
+                div.innerHTML = `
+          <strong>${m.n}</strong>
+          <div class="meta">Časy: ${(m.t || []).join(', ')} | Počet dní: ${m.d || 1}</div>
+          ${m.c ? `<div class="meta">Poznámka: ${m.c}</div>` : ''}
+        `;
+                listEl.appendChild(div);
+            });
+
+            btn.style.display = 'block';
+            btn.onclick = () => {
+                const ics = buildIcs(meds);
+                const blob = new Blob([ics], {type: 'text/calendar;charset=utf-8'});
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'leky.ics';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 5000);
+            };
+        } catch (e) {
+            listEl.innerHTML = `<p class="err">Chyba: ${e.message}</p>`;
+        }
+    </script>
+</body>
